@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#13243f">
+  <title>下班大逃亡</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <main id="game-container" aria-label="下班大逃亡游戏区域">
+    <canvas id="game-canvas" width="360" height="720" aria-label="下班大逃亡"></canvas>
+    <section id="loading-screen" class="loading-screen" aria-live="polite">
+      <div class="loading-card">
+        <div class="loading-title">下班大逃亡</div>
+        <div class="loading-copy">正在打包工牌、咖啡和逃跑路线...</div>
+        <div class="loading-track"><div id="loading-fill" class="loading-fill"></div></div>
+        <div id="loading-text" class="loading-percent">0%</div>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/loader.js"></script>
+  <script src="js/input.js"></script>
+  <script src="js/game.js"></script>
+  <script>
+    window.addEventListener('DOMContentLoaded', function() {
+      Loader.loadAll(function() {
+        Game.init();
+        Game.showStartScreen();
+      });
+    });
+  </script>
+</body>
+</html>
