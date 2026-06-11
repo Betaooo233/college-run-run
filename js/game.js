@@ -133,11 +133,16 @@ const Game = {
       wasJumping: false,
       jumpTimer: 0,
       crouchTimer: 0,
+      crouchElapsed: 0,
+      crouchExitTimer: 0,
       crouching: false,
       jumpGraceTimer: 0,
       crouchGraceTimer: 0,
+      landingSquashTimer: 0,
       invincibleTimer: 0,
       animationTimer: 0,
+      actionName: 'run',
+      actionTimer: 0,
       perfectJumpGiven: false
     };
     this.run = {
@@ -364,20 +369,25 @@ const Game = {
       this.player.jumpGraceTimer = CONFIG.Player.actionGraceTime;
       this.player.crouching = false;
       this.player.crouchTimer = 0;
+      this.player.crouchElapsed = 0;
+      this.player.crouchExitTimer = 0;
       this.player.crouchGraceTimer = 0;
+      this.player.landingSquashTimer = 0;
     }
   },
 
   crouch(hold) {
     if (this.effects.forcedStop > 0 || this.player.jumpTimer > 0) return;
+    if (!this.player.crouching) this.player.crouchElapsed = 0;
     this.player.crouching = true;
+    this.player.crouchExitTimer = 0;
     this.player.crouchGraceTimer = CONFIG.Player.actionGraceTime;
     this.player.crouchTimer = hold ? CONFIG.Player.maxCrouchHold : CONFIG.Player.crouchDuration;
   },
 
   endCrouch() {
     if (!this.player || !this.player.crouching) return;
-    this.player.crouchTimer = Math.min(this.player.crouchTimer, CONFIG.Player.crouchDuration);
+    this.player.crouchTimer = Math.min(this.player.crouchTimer, CONFIG.Player.crouchExitTime);
   },
 
   pauseGame() {
@@ -556,10 +566,12 @@ const Game = {
   },
 
   updatePlayer(dt) {
+    const previousAction = this.player.actionName || 'run';
     if (this.player.laneMoveTimer > 0) {
       const remaining = Math.max(0, this.player.laneMoveTimer - dt);
       const t = 1 - remaining / CONFIG.Player.laneMoveTime;
-      this.player.x = Utils.lerp(this.player.startX, CONFIG.Screen.lanes[this.player.targetLane], Utils.easeOutQuad(t));
+      const eased = Utils.easeInOutQuad(t);
+      this.player.x = Utils.lerp(this.player.startX, CONFIG.Screen.lanes[this.player.targetLane], eased);
       this.player.laneMoveTimer = remaining;
       if (this.player.laneMoveTimer <= 0) {
         this.player.x = CONFIG.Screen.lanes[this.player.targetLane];
@@ -570,18 +582,33 @@ const Game = {
     const wasJumping = this.player.jumpTimer > 0;
     if (this.player.jumpTimer > 0) this.player.jumpTimer = Math.max(0, this.player.jumpTimer - dt);
     if (wasJumping && this.player.jumpTimer <= 0) {
+      this.player.landingSquashTimer = CONFIG.Player.landingSquashTime;
       this.addParticles(CONFIG.Player.landingParticleType, this.player.x, CONFIG.Perspective.playerGroundY + 4);
     }
     if (this.player.jumpGraceTimer > 0) this.player.jumpGraceTimer = Math.max(0, this.player.jumpGraceTimer - dt);
     if (this.player.crouchGraceTimer > 0) this.player.crouchGraceTimer = Math.max(0, this.player.crouchGraceTimer - dt);
+    if (this.player.crouching) this.player.crouchElapsed += dt;
     if (this.player.crouchTimer > 0) {
       this.player.crouchTimer = Math.max(0, this.player.crouchTimer - dt);
-      if (this.player.crouchTimer <= 0) this.player.crouching = false;
+      if (this.player.crouchTimer <= 0) {
+        this.player.crouching = false;
+        this.player.crouchElapsed = 0;
+        this.player.crouchExitTimer = CONFIG.Player.crouchExitTime;
+      }
     }
+    if (this.player.crouchExitTimer > 0) this.player.crouchExitTimer = Math.max(0, this.player.crouchExitTimer - dt);
+    if (this.player.landingSquashTimer > 0) this.player.landingSquashTimer = Math.max(0, this.player.landingSquashTimer - dt);
     if (this.player.materialWobbleTimer > 0) this.player.materialWobbleTimer = Math.max(0, this.player.materialWobbleTimer - dt);
     if (this.player.invincibleTimer > 0) this.player.invincibleTimer = Math.max(0, this.player.invincibleTimer - dt);
     if (this.effects.knockback > 0) this.effects.knockback = Math.max(0, this.effects.knockback - dt * CONFIG.Player.knockbackPixels * 4);
     this.player.animationTimer += dt;
+    const currentAction = this.getPlayerAction();
+    if (currentAction !== previousAction) {
+      this.player.actionName = currentAction;
+      this.player.actionTimer = 0;
+    } else {
+      this.player.actionTimer += dt;
+    }
   },
 
   updateEffects(dt) {
@@ -1134,7 +1161,7 @@ const Game = {
 
   isCrouchAvoidActive() {
     if (!this.player) return false;
-    return this.player.crouching || this.player.crouchGraceTimer > 0;
+    return this.player.crouching || this.player.crouchExitTimer > 0 || this.player.crouchGraceTimer > 0;
   },
 
   hitObstacle(entity) {
@@ -1264,7 +1291,7 @@ const Game = {
   },
 
   getPlayerRect() {
-    const height = this.player.crouching ? CONFIG.Player.crouchHeight : CONFIG.Player.height;
+    const height = this.getCrouchVisualRate() > 0 ? CONFIG.Player.crouchHeight : CONFIG.Player.height;
     return {
       x: this.player.x - CONFIG.Player.width / 2,
       y: CONFIG.Perspective.playerGroundY - this.getJumpOffset() - height / 2 + this.effects.knockback * 0.35,
@@ -1293,10 +1320,32 @@ const Game = {
     };
   },
 
-  getJumpOffset() {
+  getJumpProgress() {
     if (!this.player || this.player.jumpTimer <= 0) return 0;
-    const progress = 1 - this.player.jumpTimer / CONFIG.Player.jumpDuration;
+    return Utils.clamp(1 - this.player.jumpTimer / CONFIG.Player.jumpDuration, 0, 1);
+  },
+
+  getJumpOffset() {
+    const progress = this.getJumpProgress();
+    if (progress <= 0) return 0;
     return Math.sin(progress * Math.PI) * CONFIG.Player.jumpHeight;
+  },
+
+  getCrouchVisualRate() {
+    if (!this.player) return 0;
+    if (this.player.crouching) {
+      return Utils.clamp(this.player.crouchElapsed / CONFIG.Player.crouchEnterTime, 0, 1);
+    }
+    if (this.player.crouchExitTimer > 0) {
+      return Utils.clamp(this.player.crouchExitTimer / CONFIG.Player.crouchExitTime, 0, 1);
+    }
+    return 0;
+  },
+
+  getLandingSquashRate() {
+    if (!this.player || this.player.landingSquashTimer <= 0) return 0;
+    const progress = 1 - this.player.landingSquashTimer / CONFIG.Player.landingSquashTime;
+    return Math.sin(progress * Math.PI);
   },
 
   triggerShake(frames, pixels, flashDuration, flashColor) {
@@ -2013,16 +2062,16 @@ const Game = {
     const jumpOffset = this.getJumpOffset();
     const x = this.player.x;
     const groundY = CONFIG.Perspective.playerGroundY + this.effects.knockback * 0.35;
-    const y = groundY - jumpOffset;
     const action = this.getPlayerAction();
     const frames = CONFIG.Assets.images.playerActions[action] || CONFIG.Assets.images.playerActions.run;
-    const fps = action === 'run' ? CONFIG.Player.animationFps + (this.getCurrentSpeed() - this.level.baseSpeed) * 0.025 : CONFIG.Player.laneShiftFps;
-    const frameIndex = Math.floor(this.player.animationTimer * Math.max(6, fps)) % frames.length;
+    const fps = this.getPlayerActionFps(action);
+    const frameIndex = this.getPlayerFrameIndex(action, frames.length, fps);
     const image = Loader.getImage(`playerActions.${action}.${frameIndex}`);
-    const crouchScale = this.player.crouching ? CONFIG.Player.crouchVisualScale : 1;
-    const drawW = CONFIG.Player.drawWidth;
-    const drawH = CONFIG.Player.drawHeight * crouchScale;
-    const lean = this.getPlayerLean();
+    const pose = this.getPlayerPose(action, jumpOffset);
+    const drawW = CONFIG.Player.drawWidth * pose.scaleX;
+    const drawH = CONFIG.Player.drawHeight * pose.scaleY;
+    const y = groundY - jumpOffset + pose.offsetY;
+    const lean = this.getPlayerLean() + pose.rotation;
     const shadowScale = jumpOffset > 0 ? Utils.lerp(1, CONFIG.Shadow.jumpMinScale, jumpOffset / CONFIG.Player.jumpHeight) : 1;
 
     ctx.save();
@@ -2033,17 +2082,11 @@ const Game = {
     ctx.fill();
     ctx.restore();
 
+    this.drawPlayerMotionTrails(action, image, x, y, drawW, drawH, lean);
+
     ctx.save();
     if (this.player.invincibleTimer > 0 && Math.floor(this.player.invincibleTimer * 18) % 2 === 0) ctx.globalAlpha = 0.52;
-    ctx.translate(x, y - drawH / 2);
-    ctx.rotate(lean);
-    if (image) {
-      Utils.drawImageContain(ctx, image, -drawW / 2, -drawH / 2, drawW, drawH);
-    } else {
-      Utils.fillRoundRect(ctx, -21, -30 * crouchScale, 42, 56 * crouchScale, 14, CONFIG.UI.colors.cyan);
-      Utils.fillRoundRect(ctx, -14, -42 * crouchScale, 28, 20 * crouchScale, 10, '#fff6df');
-    }
-    this.drawMaterialWobble(ctx, drawW, drawH);
+    this.drawPlayerImage(ctx, image, x, y, drawW, drawH, lean, true);
     ctx.restore();
 
     if (this.effects.shield > 0) {
@@ -2060,9 +2103,102 @@ const Game = {
 
   getPlayerAction() {
     if (this.player.jumpTimer > 0) return 'jump';
-    if (this.player.crouching) return 'crouch';
+    if (this.player.crouching || this.player.crouchExitTimer > 0) return 'crouch';
     if (this.player.laneMoveTimer > 0) return 'laneShift';
     return 'run';
+  },
+
+  getPlayerActionFps(action) {
+    if (action === 'run') {
+      const speedLift = this.level ? (this.getCurrentSpeed() - this.level.baseSpeed) * 0.028 : 0;
+      return CONFIG.Player.animationFps + speedLift;
+    }
+    if (action === 'laneShift') return CONFIG.Player.laneShiftFps;
+    if (action === 'jump') return 13;
+    if (action === 'crouch') return 14;
+    return CONFIG.Player.animationFps;
+  },
+
+  getPlayerFrameIndex(action, frameCount, fps) {
+    if (!frameCount) return 0;
+    if (action === 'jump' && this.player.jumpTimer > 0) {
+      return Math.min(frameCount - 1, Math.floor(this.getJumpProgress() * frameCount));
+    }
+    if (action === 'crouch') {
+      const holdRate = this.player.crouching
+        ? Utils.clamp(this.player.crouchElapsed / Math.max(0.1, CONFIG.Player.crouchDuration), 0, 1)
+        : Utils.clamp(this.player.crouchExitTimer / CONFIG.Player.crouchExitTime, 0, 1);
+      return Math.min(frameCount - 1, Math.floor(holdRate * frameCount));
+    }
+    if (action === 'laneShift' && this.player.laneMoveTimer > 0) {
+      const progress = 1 - this.player.laneMoveTimer / CONFIG.Player.laneMoveTime;
+      return Math.min(frameCount - 1, Math.floor(progress * frameCount));
+    }
+    return Math.floor(this.player.animationTimer * Math.max(6, fps)) % frameCount;
+  },
+
+  getPlayerPose(action, jumpOffset) {
+    const runFps = this.getPlayerActionFps('run');
+    const runCycle = Math.sin(this.player.animationTimer * Math.PI * 2 * (runFps / 9));
+    const crouchRate = this.getCrouchVisualRate();
+    const landingRate = this.getLandingSquashRate();
+    let scaleX = 1;
+    let scaleY = Utils.lerp(1, CONFIG.Player.crouchVisualScale, crouchRate);
+    let offsetY = action === 'run' ? runCycle * CONFIG.Player.runBobPixels : 0;
+    let rotation = action === 'run' ? runCycle * CONFIG.Player.runShoulderTiltDeg * Math.PI / 180 : 0;
+    if (action === 'jump') {
+      const progress = this.getJumpProgress();
+      const stretch = Math.sin(progress * Math.PI) * CONFIG.Player.jumpStretch;
+      const takeoff = Math.max(0, 1 - progress * 5) * CONFIG.Player.jumpSquash;
+      scaleX += takeoff - stretch * 0.35;
+      scaleY += stretch - takeoff;
+      rotation += Math.sin(progress * Math.PI * 2) * 4 * Math.PI / 180;
+    }
+    if (landingRate > 0) {
+      scaleX += landingRate * 0.08;
+      scaleY -= landingRate * 0.06;
+      offsetY += landingRate * 3;
+    }
+    if (crouchRate > 0) {
+      scaleX += crouchRate * 0.08;
+      offsetY += crouchRate * 18;
+      rotation += Math.sin(this.player.animationTimer * Math.PI * 8) * crouchRate * 1.5 * Math.PI / 180;
+    }
+    if (this.effects.coffee > 0 || this.effects.bike > 0 || this.effects.comboBoost > 0) {
+      offsetY += Math.sin(this.player.animationTimer * Math.PI * 2 * 3.4) * 1.5;
+    }
+    return { scaleX, scaleY, offsetY, rotation, jumpOffset };
+  },
+
+  drawPlayerMotionTrails(action, image, x, y, drawW, drawH, lean) {
+    const boosted = this.effects.coffee > 0 || this.effects.bike > 0 || this.effects.comboBoost > 0;
+    const shifting = action === 'laneShift' && this.player.laneMoveDir !== 0;
+    if (!boosted && !shifting) return;
+    const ctx = this.ctx;
+    const count = shifting ? CONFIG.Player.laneAfterImageCount : 1;
+    for (let i = count; i >= 1; i -= 1) {
+      const offsetX = shifting ? -this.player.laneMoveDir * i * 12 : 0;
+      const offsetY = boosted ? i * 8 : 0;
+      ctx.save();
+      ctx.globalAlpha = shifting ? CONFIG.Player.laneAfterImageAlpha / i : CONFIG.Player.motionTrailAlpha;
+      ctx.filter = 'brightness(1.25) saturate(1.2)';
+      this.drawPlayerImage(ctx, image, x + offsetX, y + offsetY, drawW, drawH, lean * 0.7, false);
+      ctx.restore();
+    }
+  },
+
+  drawPlayerImage(ctx, image, x, y, drawW, drawH, lean, withDetails) {
+    ctx.save();
+    ctx.translate(x, y - drawH / 2);
+    ctx.rotate(lean);
+    if (image) {
+      Utils.drawImageContain(ctx, image, -drawW / 2, -drawH / 2, drawW, drawH);
+    } else {
+      Utils.fillRoundRect(ctx, -21, -30 * (drawH / CONFIG.Player.drawHeight), 42, 56 * (drawH / CONFIG.Player.drawHeight), 14, CONFIG.UI.colors.cyan);
+      Utils.fillRoundRect(ctx, -14, -42 * (drawH / CONFIG.Player.drawHeight), 28, 20 * (drawH / CONFIG.Player.drawHeight), 10, '#fff6df');
+    }
+    if (withDetails) this.drawMaterialWobble(ctx, drawW, drawH);
+    ctx.restore();
   },
 
   getPlayerLean() {
@@ -2078,9 +2214,13 @@ const Game = {
     const wobble = Math.sin(progress * Math.PI * 4) * CONFIG.Player.materialWobblePixels * (1 - progress);
     ctx.save();
     ctx.globalAlpha = 0.78;
-    Utils.fillRoundRect(ctx, drawW * 0.02 + wobble, -drawH * 0.12, 18, 22, 5, CONFIG.UI.colors.paper);
+    const bagX = drawW * 0.02 + wobble;
+    const bagY = -drawH * 0.12;
+    Utils.fillRoundRect(ctx, bagX, bagY, 18, 22, 5, CONFIG.UI.colors.paper);
+    ctx.fillStyle = 'rgba(242,201,76,0.88)';
+    ctx.fillRect(bagX + 3, bagY + 4, 12, 3);
     ctx.strokeStyle = 'rgba(19,36,63,0.35)';
-    ctx.strokeRect(drawW * 0.02 + wobble + 4, -drawH * 0.06, 10, 2);
+    ctx.strokeRect(bagX + 4, bagY + 12, 10, 2);
     ctx.restore();
   },
 
